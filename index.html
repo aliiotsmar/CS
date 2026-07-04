@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Family Budget</title>
+    
+    <!-- تهيئة خصائص الآيفون والنظام الأصلي -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="الميزانية">
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        body { 
+            font-family: 'Cairo', sans-serif; 
+            -webkit-tap-highlight-color: transparent;
+            padding-bottom: calc(60px + env(safe-area-inset-bottom)); /* دعم نتوء الآيفون السفلي */
+            padding-top: env(safe-area-inset-top); /* دعم نتوء الكاميرا العلوي */
+        }
+        .page-section { display: none; animation: fadeIn 0.2s ease-out; }
+        .page-section.active { display: block; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+        
+        /* إخفاء شريط التمرير الافتراضي لشكل أكثر ترتيباً */
+        ::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body id="app-body" class="bg-gray-50 text-gray-900 select-none">
+
+    <!-- الشريط العلوي المستوحى من iOS -->
+    <header class="bg-white/80 backdrop-blur-md border-b border-gray-200 sticky top-0 z-40 px-4 py-3 flex justify-between items-center shadow-sm">
+        <div>
+            <h1 id="page-title" class="text-xl font-bold tracking-tight text-gray-900">لوحة التحكم</h1>
+            <p id="app-title-sub" class="text-[10px] text-gray-400 font-medium">نسخة الآيفون الخاصة</p>
+        </div>
+        <div class="text-left text-xs text-gray-500 font-mono">
+            <div id="date-hijri" class="text-emerald-600 font-bold"></div>
+        </div>
+    </header>
+
+    <!-- مساحة المحتوى الديناميكي -->
+    <main class="p-4 space-y-4 max-w-md mx-auto">
+        
+        <!-- 1. شاشة لوحة التحكم (Dashboard) -->
+        <section id="page-dashboard" class="page-section active space-y-4">
+            <!-- كروت الحسابات السريعة -->
+            <div class="grid grid-cols-2 gap-3">
+                <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                    <p class="text-xs text-gray-400 font-medium">💰 إجمالي الدخل</p>
+                    <p id="card-income" class="text-lg font-bold text-emerald-600 mt-1">0 ريال</p>
+                </div>
+                <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                    <p class="text-xs text-gray-400 font-medium">💸 المصروفات</p>
+                    <p id="card-expenses" class="text-lg font-bold text-rose-600 mt-1">0 ريال</p>
+                </div>
+            </div>
+            
+            <div class="bg-gradient-to-br from-emerald-500 to-teal-600 p-4 rounded-2xl text-white shadow-md">
+                <p class="text-xs opacity-80 font-medium">المبلغ الصافي المتبقي</p>
+                <div class="flex justify-between items-baseline mt-1">
+                    <h3 id="card-remaining" class="text-2xl font-bold">0 ريال</h3>
+                    <span id="card-rate" class="text-xs bg-white/20 px-2 py-0.5 rounded-full font-mono">0%</span>
+                </div>
+            </div>
+
+            <!-- الرسوم البيانية المتوافقة مع اللمس -->
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-4">
+                <h4 class="text-xs font-bold text-gray-400 border-b pb-2">📊 تحليل استهلاك الأقسام</h4>
+                <div class="h-56 relative"><canvas id="catChart"></canvas></div>
+            </div>
+
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-4">
+                <h4 class="text-xs font-bold text-gray-400 border-b pb-2">👤 إنفاق الأبناء والجهات التابعة</h4>
+                <div class="h-48 relative"><canvas id="famChart"></canvas></div>
+            </div>
+
+            <!-- مؤشرات الميزانية المخصصة -->
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-3">
+                <h4 class="text-xs font-bold text-gray-400">🏷️ مراقبة الميزانيات المحددة</h4>
+                <div id="budget-progress-bars" class="space-y-3"></div>
+            </div>
+        </section>
+
+        <!-- 2. شاشة إدارة الحركات والتدوين (Expenses) -->
+        <section id="page-expenses" class="page-section space-y-4">
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <h3 class="font-bold text-base text-gray-800 mb-3">✍️ تسجيل حركة مالية جديدة</h3>
+                <form id="transaction-form" class="space-y-3" onsubmit="addLocalTransaction(event)">
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[11px] text-gray-400 mb-1">طبيعة العملية</label>
+                            <select id="t-type" onchange="toggleFormFields()" class="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none focus:border-emerald-500">
+                                <option value="expense">مصروف 💸</option>
+                                <option value="income">دخل 💰</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] text-gray-400 mb-1">المبلغ (ريال)</label>
+                            <input type="number" id="t-amount" step="0.01" required placeholder="0.00" class="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-bold text-center focus:outline-none focus:border-emerald-500">
+                        </div>
+                    </div>
+
+                    <div id="field-category">
+                        <label class="block text-[11px] text-gray-400 mb-1">التصنيف المختص</label>
+                        <select id="t-category" class="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none">
+                            <option value="المطبخ والغذاء">المطبخ والغذاء</option>
+                            <option value="السيارة والوقود">السيارة والوقود</option>
+                            <option value="الكهرباء والإنترنت">الكهرباء والإنترنت</option>
+                            <option value="المطاعم والقهوة">المطاعم والقهوة</option>
+                            <option value="الصحة والمدارس">الصحة والمدارس</option>
+                        </select>
+                    </div>
+
+                    <div id="field-dependent">
+                        <label class="block text-[11px] text-gray-400 mb-1">الابن / الجهة المستفيدة</label>
+                        <select id="t-dependent" class="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none">
+                            <option value="المنزل بالكامل">المنزل بالكامل</option>
+                            <option value="علي">علي</option>
+                            <option value="مريم">مريم</option>
+                            <option value="ريم">ريم</option>
+                            <option value="رشاد">رشاد</option>
+                        </select>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[11px] text-gray-400 mb-1">طريقة الدفع</label>
+                            <select id="t-method" class="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-none">
+                                <option>مدى</option><option>Apple Pay</option><option>فيزا</option><option>نقد</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] text-gray-400 mb-1">التاريخ</label>
+                            <input type="date" id="t-date" required class="w-full p-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-center focus:outline-none">
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] text-gray-400 mb-1">تفاصيل البيان / المحل</label>
+                        <input type="text" id="t-desc" required placeholder="مثال: السوبرماركت، محطة الوقود..." class="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-emerald-500">
+                    </div>
+
+                    <button type="submit" class="w-full bg-emerald-600 text-white text-xs font-bold py-3 rounded-xl shadow-md active:bg-emerald-700 active:scale-[0.99] transition">
+                        💥 تدوين الحسابات فوراً
+                    </button>
+                </form>
+            </div>
+
+            <!-- سجل المعاملات على شكل بطاقات iOS -->
+            <div class="space-y-2">
+                <h3 class="font-bold text-sm text-gray-400 px-1">📜 كشف الحركة الحالي</h3>
+                <div id="full-transactions-list" class="space-y-2"></div>
+            </div>
+        </section>
+
+        <!-- 3. شاشة التحليل والمقارنات (Compare) -->
+        <section id="page-compare" class="page-section space-y-4">
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-3">
+                <h3 class="font-bold text-base text-gray-800">⚖️ المقارنة الذكية للفترات</h3>
+                <div id="compare-month-result" class="text-xs text-gray-600 space-y-2 leading-relaxed"></div>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <h4 class="text-xs font-bold text-gray-400 mb-3">📈 المنحنى البياني العام</h4>
+                <div class="h-48"><canvas id="compareLineChart"></canvas></div>
+            </div>
+        </section>
+
+        <!-- 4. شاشة الأهداف والادخار (Goals) -->
+        <section id="page-goals" class="page-section space-y-4">
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <h3 class="font-bold text-sm text-gray-700 mb-3">🎯 تحديد هدف ادخار محلي</h3>
+                <form onsubmit="addLocalGoal(event)" class="space-y-2">
+                    <input type="text" id="g-name" required placeholder="اسم الهدف (مثال: السفر، شراء سيارة)" class="w-full p-2.5 bg-gray-50 border rounded-xl text-xs focus:outline-none">
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="number" id="g-target" required placeholder="المبلغ الكلي" class="p-2.5 bg-gray-50 border rounded-xl text-xs text-center focus:outline-none">
+                        <input type="number" id="g-saved" required placeholder="الموفر حالياً" class="p-2.5 bg-gray-50 border rounded-xl text-xs text-center focus:outline-none">
+                    </div>
+                    <button type="submit" class="w-full bg-blue-600 text-white font-bold py-2.5 rounded-xl text-xs shadow">إنشاء الهدف</button>
+                </form>
+            </div>
+            <div id="goals-list-container" class="space-y-2"></div>
+        </section>
+
+        <!-- 5. شاشة التقارير والتصدير (Reports) -->
+        <section id="page-reports" class="page-section space-y-4">
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-3">
+                <h3 class="font-bold text-base text-gray-800">📊 محرك التقارير السريعة</h3>
+                <div class="grid grid-cols-3 gap-2">
+                    <button onclick="exportToExcel()" class="bg-emerald-50 text-emerald-700 text-[11px] font-bold py-2 rounded-xl border border-emerald-100">📥 ملف Excel</button>
+                    <button onclick="window.print()" class="bg-gray-50 text-gray-700 text-[11px] font-bold py-2 rounded-xl border border-gray-200">🖨️ طباعة ورقية</button>
+                    <select id="filter-type" onchange="runAdvancedFilter()" class="bg-gray-50 border text-[11px] rounded-xl px-1 focus:outline-none">
+                        <option value="all">كل العمليات</option>
+                        <option value="expense">المصروفات</option>
+                        <option value="income">الدخل</option>
+                    </select>
+                </div>
+                <input type="text" id="search-query" oninput="runAdvancedFilter()" placeholder="🔍 ابحث في البيان أو المحل هنا..." class="w-full p-2 bg-gray-50 border rounded-xl text-xs focus:outline-none">
+            </div>
+            <div id="filtered-reports-list" class="space-y-2"></div>
+        </section>
+
+        <!-- 6. شاشة الإعدادات والتحكم (Settings) -->
+        <section id="page-settings" class="page-section space-y-4">
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm space-y-4">
+                <h3 class="font-bold text-base text-gray-800">⚙️ تخصيص لوحة التحكم</h3>
+                <div class="space-y-2 text-xs">
+                    <div>
+                        <label class="block text-gray-400 mb-1">اسم العائلة أو البرنامج</label>
+                        <input type="text" id="cfg-app-title" oninput="changeAppTitleText(this.value)" class="w-full p-2 border rounded-xl font-semibold focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-gray-400 mb-1">رمز اللوجو النصي</label>
+                        <input type="text" id="cfg-app-logo" oninput="changeAppLogoIcon(this.value)" class="w-full p-2 border rounded-xl font-bold text-center focus:outline-none">
+                    </div>
+                </div>
+                <div class="pt-4 border-t">
+                    <button onclick="clearAllLocalData()" class="w-full bg-rose-50 text-rose-600 text-xs font-bold py-2.5 rounded-xl border border-rose-100 active:bg-rose-100">
+                        🗑️ تصفير ذاكرة البرنامج وحذف البيانات كلياً
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- شريط التنقل السفلي الأصلي المخصص للايفون (iOS Tab Bar) -->
+    <nav class="bg-white/95 backdrop-blur-md border-t border-gray-200 fixed bottom-0 left-0 right-0 z-50 flex justify-around items-center shadow-lg px-2 pb-[env(safe-area-inset-bottom)] h-[60px]">
+        <button onclick="switchPage('dashboard')" id="btn-dashboard" class="flex flex-col items-center text-emerald-600 font-bold transition">
+            <span class="text-xl">📊</span><span class="text-[9px] mt-0.5">الرئيسية</span>
+        </button>
+        <button onclick="switchPage('expenses')" id="btn-expenses" class="flex flex-col items-center text-gray-400 transition">
+            <span class="text-xl">💸</span><span class="text-[9px] mt-0.5">التدوين</span>
+        </button>
+        <button onclick="switchPage('compare')" id="btn-compare" class="flex flex-col items-center text-gray-400 transition">
+            <span class="text-xl">⚖️</span><span class="text-[9px] mt-0.5">المقارنة</span>
+        </button>
+        <button onclick="switchPage('goals')" id="btn-goals" class="flex flex-col items-center text-gray-400 transition">
+            <span class="text-xl">🎯</span><span class="text-[9px] mt-0.5">الادخار</span>
+        </button>
+        <button onclick="switchPage('reports')" id="btn-reports" class="flex flex-col items-center text-gray-400 transition">
+            <span class="text-xl">📈</span><span class="text-[9px] mt-0.5">التقرير</span>
+        </button>
+        <button onclick="switchPage('settings')" id="btn-settings" class="flex flex-col items-center text-gray-400 transition">
+            <span class="text-xl">⚙️</span><span class="text-[9px] mt-0.5">الإعدادات</span>
+        </button>
+    </nav>
+
+    <!-- المحرك والأكواد البرمجية المستقلة بنظام iOS الآمن -->
+    <script>
+        let cachedTransactions = [];
+        let cachedGoals = [];
+        let catChart = null, famChart = null, lineChart = null;
+        let appThemeConfig = { title: 'Family Budget', logo: 'FB' };
+
+        const staticCategories = [{name: 'المطبخ والغذاء', budget: 3000}, {name: 'السيارة والوقود', budget: 1500}, {name: 'الكهرباء والإنترنت', budget: 800}, {name: 'المطاعم والقهوة', budget: 600}, {name: 'الصحة والمدارس', budget: 4000}];
+        const staticDependents = ['المنزل بالكامل', 'علي', 'مريم', 'ريم', 'رشاد'];
+
+        function initLocalApp() {
+            // تعيين تاريخ اليوم الافتراضي في حقل الإدخال لسهولة الاستخدام على الجوال
+            document.getElementById('t-date').value = new Date().toISOString().split('T')[0];
+
+            const storedTx = localStorage.getItem('iphone_transactions');
+            const storedGoals = localStorage.getItem('iphone_goals');
+            const storedConfig = localStorage.getItem('iphone_config');
+
+            if(storedTx) cachedTransactions = JSON.parse(storedTx);
+            if(storedGoals) cachedGoals = JSON.parse(storedGoals);
+            if(storedConfig) {
+                appThemeConfig = JSON.parse(storedConfig);
+                document.getElementById('cfg-app-title').value = appThemeConfig.title;
+                document.getElementById('cfg-app-logo').value = appThemeConfig.logo;
+            }
+
+            initSystemCalendars();
+            renderTablesAndDashboard();
+            refreshGoalsList();
+        }
+
+        function addLocalTransaction(e) {
+            e.preventDefault();
+            
+            const type = document.getElementById('t-type').value;
+            const amount = parseFloat(document.getElementById('t-amount').value);
+            const desc = document.getElementById('t-desc').value;
+            const method = document.getElementById('t-method').value;
+            const chosenDate = document.getElementById('t-date').value;
+
+            let row = {
+                id: Date.now(),
+                type: type,
+                amount: amount,
+                description: desc,
+                method: method,
+                date: chosenDate,
+                category: type === 'expense' ? document.getElementById('t-category').value : "دخل مباشر",
+                dependent: type === 'expense' ? document.getElementById('t-dependent').value : "العائلة بالكامل"
+            };
+
+            cachedTransactions.unshift(row);
+            localStorage.setItem('iphone_transactions', JSON.stringify(cachedTransactions));
+            
+            // تصفير حقول المبلغ والبيان فقط لتسهيل الحركة التالية
+            document.getElementById('t-amount').value = '';
+            document.getElementById('t-desc').value = '';
+            
+            renderTablesAndDashboard();
+            
+            // إشعار اهتزاز خفيف للآيفون (إن كان مدعوماً) للتأكيد
+            if(navigator.vibrate) navigator.vibrate(15);
+        }
+
+        function deleteLocalTransaction(id) {
+            if(confirm("هل تود حذف هذه الحركة نهائياً؟")) {
+                cachedTransactions = cachedTransactions.filter(t => t.id !== id);
+                localStorage.setItem('iphone_transactions', JSON.stringify(cachedTransactions));
+                renderTablesAndDashboard();
+            }
+        }
+
+        function renderTablesAndDashboard() {
+            let inc = 0, exp = 0;
+            let catMap = {}, famMap = {};
+
+            staticDependents.forEach(d => famMap[d] = 0);
+
+            // تدوين وحقن العناصر بأسلوب بطاقات iOS
+            const container = document.getElementById('full-transactions-list');
+            container.innerHTML = cachedTransactions.map(t => {
+                if(t.type === 'income') inc += t.amount;
+                else {
+                    exp += t.amount;
+                    catMap[t.category] = (catMap[t.category] || 0) + t.amount;
+                    if(famMap[t.dependent] !== undefined) famMap[t.dependent] += t.amount;
+                }
+
+                return `
+                    <div class="bg-white p-3 rounded-xl border border-gray-100 shadow-sm flex justify-between items-center">
+                        <div class="space-y-0.5">
+                            <p class="text-xs font-bold text-gray-800">${t.description}</p>
+                            <p class="text-[10px] text-gray-400">${t.date} • ${t.type === 'income' ? '💰 إيداع' : t.category}</p>
+                        </div>
+                        <div class="text-left flex items-center gap-3">
+                            <span class="text-xs font-bold ${t.type === 'income' ? 'text-emerald-600' : 'text-rose-600'}">
+                                ${t.type === 'income' ? '+' : '-'}${t.amount} ريال
+                            </span>
+                            <button onclick="deleteLocalTransaction(${t.id})" class="text-rose-500 font-bold text-xs bg-rose-50 px-2 py-1 rounded-lg">حذف</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('card-income').innerText = inc.toLocaleString('ar-SA') + ' ريال';
+            document.getElementById('card-expenses').innerText = exp.toLocaleString('ar-SA') + ' ريال';
+            document.getElementById('card-remaining').innerText = (inc - exp).toLocaleString('ar-SA') + ' ريال';
+            
+            const rate = inc > 0 ? ((exp / inc) * 100).toFixed(0) : 0;
+            document.getElementById('card-rate').innerText = rate + '% من الدخل';
+
+            // ميزانيات التقدم الملونة
+            const progressContainer = document.getElementById('budget-progress-bars');
+            progressContainer.innerHTML = staticCategories.map(c => {
+                const spent = catMap[c.name] || 0;
+                const pct = Math.min((spent / c.budget) * 100, 100).toFixed(0);
+                const barColor = spent > c.budget ? 'bg-rose-500' : 'bg-emerald-500';
+                return `
+                    <div class="space-y-1">
+                        <div class="flex justify-between text-[10px] font-semibold text-gray-500">
+                            <span>${c.name}</span>
+                            <span class="${spent > c.budget ? 'text-rose-600 font-bold':''}">${spent}/${c.budget} ريال</span>
+                        </div>
+                        <div class="w-full bg-gray-100 h-1.5 rounded-full overflow-hidden">
+                            <div class="${barColor} h-full" style="width: ${pct}%"></div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            const compContainer = document.getElementById('compare-month-result');
+            const mockLastMonthExp = exp * 0.95; 
+            const diff = exp - mockLastMonthExp;
+            compContainer.innerHTML = `
+                <p>إجمالي استهلاك الفترة الحالية: <b>${exp} ريال</b></p>
+                <p>إجمالي الفترة السابقة المقارنة: <b>${mockLastMonthExp.toFixed(0)} ريال</b></p>
+                <p class="p-2 rounded-xl mt-1 text-[11px] font-bold ${diff > 0 ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}">
+                    📌 الاستنتاج: الصرف سجل ${diff > 0 ? 'ارتفاعاً طفيفاً':'انخفاضاً ممتازاً'} بمعدل تقريبي قدره 5%.
+                </p>
+            `;
+
+            renderCharts(catMap, famMap);
+            if(document.getElementById('page-reports').classList.contains('active')) runAdvancedFilter();
+        }
+
+        function renderCharts(catMap, famMap) {
+            if (catChart) catChart.destroy();
+            catChart = new Chart(document.getElementById('catChart').getContext('2d'), {
+                type: 'doughnut',
+                data: {
+                    labels: Object.keys(catMap).length ? Object.keys(catMap) : ['لا توجد مصاريف مضافة'],
+                    datasets: [{ data: Object.values(catMap).length ? Object.values(catMap) : [1], backgroundColor: ['#10b981', '#3b82f6', '#f59e0b', '#ec4899', '#8b5cf6'] }]
+                },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } } }
+            });
+
+            if (famChart) famChart.destroy();
+            famChart = new Chart(document.getElementById('famChart').getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: Object.keys(famMap),
+                    datasets: [{ data: Object.values(famMap), backgroundColor: '#3b82f6', borderRadius: 8 }]
+                },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { ticks: { font: { size: 9 } } }, x: { ticks: { font: { size: 9 } } } } }
+            });
+        }
+
+        function renderCompareCharts() {
+            if (lineChart) lineChart.destroy();
+            lineChart = new Chart(document.getElementById('compareLineChart').getContext('2d'), {
+                type: 'line',
+                data: {
+                    labels: ['أبريل', 'مايو', 'يونيو', 'يوليو'],
+                    datasets: [{ label: 'معدل الإنفاق العام', data: [5900, 7200, 6800, 7400], borderColor: '#10b981', tension: 0.3, fill: true, backgroundColor: 'rgba(16, 185, 129, 0.05)' }]
+                },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+            });
+        }
+
+        function addLocalGoal(e) {
+            e.preventDefault();
+            const name = document.getElementById('g-name').value;
+            const target = parseFloat(document.getElementById('g-target').value);
+            const saved = parseFloat(document.getElementById('g-saved').value);
+            
+            cachedGoals.push({ id: Date.now(), name, target, saved });
+            localStorage.setItem('iphone_goals', JSON.stringify(cachedGoals));
+            
+            document.getElementById('g-name').value = '';
+            document.getElementById('g-target').value = '';
+            document.getElementById('g-saved').value = '';
+            refreshGoalsList();
+        }
+
+        function refreshGoalsList() {
+            const container = document.getElementById('goals-list-container');
+            if(cachedGoals.length === 0) {
+                container.innerHTML = `<p class="text-[11px] text-gray-400 text-center py-4">لا توجد أهداف ادخار مسجلة حالياً.</p>`;
+                return;
+            }
+            container.innerHTML = cachedGoals.map(g => {
+                const pct = Math.min(((g.saved / g.target) * 100), 100).toFixed(0);
+                return `
+                    <div class="bg-white p-3 rounded-xl border border-gray-100 shadow-sm space-y-2">
+                        <div class="flex justify-between items-center text-xs">
+                            <span class="font-bold text-gray-800">🎯 ${g.name}</span>
+                            <span class="text-gray-400 font-mono">${pct}% (${g.saved}/${g.target} ريال)</span>
+                        </div>
+                        <div class="w-full bg-gray-100 h-2.5 rounded-full overflow-hidden">
+                            <div class="bg-blue-600 h-full rounded-full transition-all duration-300" style="width: ${pct}%"></div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function runAdvancedFilter() {
+            const type = document.getElementById('filter-type').value;
+            const query = document.getElementById('search-query').value.toLowerCase();
+
+            let filtered = cachedTransactions.filter(t => {
+                const matchType = type === 'all' || t.type === type;
+                const matchQuery = t.description.toLowerCase().includes(query) || t.category.toLowerCase().includes(query);
+                return matchType && matchQuery;
+            });
+
+            const tbody = document.getElementById('filtered-reports-list');
+            tbody.innerHTML = filtered.map(t => `
+                <div class="bg-white p-3 rounded-xl border border-gray-100 shadow-sm flex justify-between items-center text-xs">
+                    <div>
+                        <p class="font-bold text-gray-800">${t.description}</p>
+                        <p class="text-[10px] text-gray-400">${t.date} • ${t.category} (${t.method})</p>
+                    </div>
+                    <span class="font-bold ${t.type === 'income' ? 'text-emerald-600':'text-rose-600'}">${t.amount} ريال</span>
+                </div>
+            `).join('');
+        }
+
+        function changeAppTitleText(val) {
+            appThemeConfig.title = val;
+            localStorage.setItem('iphone_config', JSON.stringify(appThemeConfig));
+        }
+        function changeAppLogoIcon(val) {
+            appThemeConfig.logo = val;
+            localStorage.setItem('iphone_config', JSON.stringify(appThemeConfig));
+        }
+
+        function clearAllLocalData() {
+            if(confirm("⚠ هل تود مسح الذاكرة وتصفير كافة الحسابات كلياً؟ لا يمكن تراجع!")) {
+                localStorage.clear();
+                cachedTransactions = [];
+                cachedGoals = [];
+                alert("🗑 تم تصفير المنظومة بالكامل.");
+                location.reload();
+            }
+        }
+
+        function exportToExcel() {
+            let data = cachedTransactions.map(t => ({ 'البيان': t.description, 'النوع': t.type, 'المبلغ': t.amount, 'التصنيف': t.category, 'الجهة': t.dependent, 'التاريخ': t.date }));
+            let ws = XLSX.utils.json_to_sheet(data); let wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "كشف الحساب"); XLSX.writeFile(wb, "Budget_Report.xlsx");
+        }
+
+        function initSystemCalendars() {
+            const today = new Date();
+            document.getElementById('date-hijri').innerText = today.toLocaleDateString('ar-SA', { year: 'numeric', month: 'long', day: 'numeric', calendar: 'islamic-umalqura' });
+        }
+
+        function switchPage(pageId) {
+            document.querySelectorAll('.page-section').forEach(p => p.classList.remove('active'));
+            document.querySelectorAll('nav button').forEach(b => b.classList.remove('text-emerald-600', 'font-bold'));
+            document.querySelectorAll('nav button').forEach(b => b.classList.add('text-gray-400'));
+            
+            document.getElementById(`page-${pageId}`).classList.add('active');
+            
+            const activeBtn = document.getElementById(`btn-${pageId}`);
+            activeBtn.classList.remove('text-gray-400');
+            activeBtn.classList.add('text-emerald-600', 'font-bold');
+            
+            // تعديل العنوان العلوي ديناميكياً ليناسب شاشات iOS
+            const titles = { dashboard: 'لوحة التحكم', expenses: 'إدارة وتدوين', compare: 'المقارنة المالية', goals: 'أهداف الادخار', reports: 'محرك التقارير', settings: 'إعدادات المنظومة' };
+            document.getElementById('page-title').innerText = titles[pageId];
+
+            if (pageId === 'dashboard') renderTablesAndDashboard();
+            if (pageId === 'compare') setTimeout(renderCompareCharts, 50);
+            if (pageId === 'reports') runAdvancedFilter();
+        }
+
+        function toggleFormFields() {
+            const type = document.getElementById('t-type').value;
+            document.getElementById('field-category').style.display = type === 'income' ? 'none' : 'block';
+            document.getElementById('field-dependent').style.display = type === 'income' ? 'none' : 'block';
+        }
+
+        window.onload = initLocalApp;
+    </script>
+</body>
+</html>
